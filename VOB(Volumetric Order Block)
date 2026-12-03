@@ -1,0 +1,443 @@
+//@version=6
+indicator("VOB", shorttitle = "VOB", overlay = true, max_boxes_count = 500, max_lines_count = 500, max_labels_count = 100, max_bars_back = 1000)
+
+// ============================== INPUTS ==============================
+g1 = "VOLUMETRIC ORDER BLOCKS"
+ob_show    = input.bool(true, "Show Order Blocks", inline = "1", group = g1)
+ob_num     = input.int(5, "Count", minval = 1, maxval = 20, inline = "1", group = g1)
+ob_mit     = input.string("Absolute", "Mitigation", options = ["Absolute", "Middle"], inline = "2", group = g1)
+ob_pos     = input.string("Full", "Positioning", options = ["Full", "Middle", "Accurate", "Precise"], inline = "2", group = g1, tooltip = "[Full] Whole candle\n[Middle] Half candle\n[Accurate] Capped to 1x ATR\n[Precise] Capped to 0.5x ATR and candle body")
+ob_bull_c  = input.color(color.new(#089981, 80), "Bullish OB", inline = "3", group = g1)
+ob_bear_c  = input.color(color.new(#f23645, 80), "Bearish OB", inline = "3", group = g1)
+ob_mid     = input.bool(true, "Show Mid-Line", inline = "4", group = g1)
+ob_metric  = input.bool(true, "Show Volume Metric", inline = "4", group = g1)
+ob_bars    = input.bool(true, "Buy/Sell Activity Bars", inline = "5", group = g1)
+ob_buy_c   = input.color(color.new(#089981, 50), "Buy Vol", inline = "5", group = g1)
+ob_sell_c  = input.color(color.new(#f23645, 50), "Sell Vol", inline = "5", group = g1)
+ob_hide_ov = input.bool(true, "Hide Overlap", inline = "6", group = g1)
+ob_ov_m    = input.string("Previous", "Overlap Method", options = ["Recent", "Previous"], inline = "6", group = g1)
+ob_len     = input.int(5, "Structure Lookback", minval = 2, inline = "7", group = g1, tooltip = "Pivot length used to detect market structure breaks")
+
+g2 = "FAIR VALUE GAPS (FVG)"
+fvg_show    = input.bool(true, "Show Gaps", inline = "1", group = g2)
+fvg_type    = input.string("FVG", "Type", options = ["FVG", "VI", "OG"], inline = "1", group = g2, tooltip = "[FVG] Fair Value Gap\n[VI] Volume Imbalance\n[OG] Opening Gap")
+fvg_num     = input.int(5, "Show Last", minval = 1, maxval = 30, inline = "2", group = g2)
+fvg_ext     = input.int(10, "Extend Gaps", minval = 0, inline = "2", group = g2)
+fvg_mit     = input.string("Middle", "Mitigation", options = ["Touch", "Middle", "Full"], inline = "3", group = g2, tooltip = "[Touch] Mitigated on entry\n[Middle] Mitigated at 50% fill (ICT Consequent Encroachment)\n[Full] Mitigated only when 100% filled")
+fvg_min_atr = input.float(0.15, "Min Gap Size (x ATR)", minval = 0.0, step = 0.05, inline = "3", group = g2, tooltip = "Filters out tiny micro-gaps. Set to 0 to disable.")
+fvg_tf      = input.timeframe("", "Gap Timeframe", inline = "4", group = g2, tooltip = "Timeframe used to detect gaps. Blank = chart timeframe.")
+fvg_bull_c  = input.color(color.new(#089981, 82), "Bullish FVG", inline = "5", group = g2)
+fvg_bear_c  = input.color(color.new(#f23645, 82), "Bearish FVG", inline = "5", group = g2)
+
+g3 = "PREMIUM / DISCOUNT ZONE"
+pd_show      = input.bool(true, "Show P/D Zone", inline = "1", group = g3)
+pd_len       = input.int(50, "Dealing Range Length", minval = 2, inline = "1", group = g3, tooltip = "Number of bars used for the dealing range high and low")
+pd_src       = input.string("Wicks", "Range Source", options = ["Wicks", "Bodies"], inline = "2", group = g3, tooltip = "[Wicks] Range uses candle highs and lows\n[Bodies] Range uses candle open/close only")
+pd_ext       = input.int(35, "Extend Right (bars)", minval = 0, maxval = 500, inline = "2", group = g3)
+pd_zone_pct  = input.float(5.0, "Zone Thickness %", minval = 1.0, maxval = 50.0, step = 0.5, inline = "3", group = g3, tooltip = "Size of the Premium and Discount bands as a % of the dealing range")
+pd_eq_pct    = input.float(5.0, "Equilibrium Thickness %", minval = 0.0, maxval = 30.0, step = 0.5, inline = "3", group = g3, tooltip = "Size of the Equilibrium band as a % of the dealing range. Centered on 50%.")
+pd_show_prem = input.bool(true, "Premium", inline = "4", group = g3)
+pd_show_eq   = input.bool(true, "Equilibrium", inline = "4", group = g3)
+pd_show_disc = input.bool(true, "Discount", inline = "4", group = g3)
+pd_prem_c    = input.color(color.new(#7e57c2, 75), "Premium Zone", inline = "5", group = g3)
+pd_eq_c      = input.color(color.gray, "Equilibrium", inline = "5", group = g3)
+pd_disc_c    = input.color(color.new(#2962ff, 75), "Discount Zone", inline = "5", group = g3)
+pd_border    = input.bool(false, "Show Border", inline = "6", group = g3)
+pd_lbl       = input.bool(true, "Show Labels", inline = "7", group = g3)
+pd_lbl_sz    = input.string(size.small, "Label Size", options = [size.tiny, size.small, size.normal, size.large, size.huge], inline = "7", group = g3)
+pd_dist      = input.bool(true, "Show Distance %", inline = "8", group = g3, tooltip = "Shows how far price is from equilibrium on the Equilibrium tag")
+pd_eq_line   = input.bool(true, "Show EQ Line", inline = "9", group = g3)
+pd_line_st   = input.string("Dashed", "Line Style", options = ["Solid", "Dashed", "Dotted"], inline = "9", group = g3)
+pd_line_w    = input.int(1, "Line Width", minval = 1, maxval = 4, inline = "9", group = g3)
+
+// ============================== TYPES ==============================
+type OB
+    box   bx
+    line  ml
+    box   bb
+    box   sb
+    label lb
+    float top
+    float btm
+
+type Gap
+    box   bx
+    float top
+    float btm
+
+// ============================== HELPERS ==============================
+f_fmt(float v) =>
+    v >= 1e9 ? str.tostring(v / 1e9, "#.##") + "B" : v >= 1e6 ? str.tostring(v / 1e6, "#.##") + "M" : v >= 1e3 ? str.tostring(v / 1e3, "#.##") + "K" : str.tostring(v, "#")
+
+f_zone(bool bull, float h, float l, float o, float c, float a) =>
+    float t = h
+    float b = l
+    if bull
+        t := switch ob_pos
+            "Full"     => h
+            "Middle"   => (h + l) / 2
+            "Accurate" => math.min(h, l + a)
+            => math.min(h, math.max(math.min(math.max(o, c), l + 0.5 * a), l + syminfo.mintick))
+    else
+        b := switch ob_pos
+            "Full"     => l
+            "Middle"   => (h + l) / 2
+            "Accurate" => math.max(l, h - a)
+            => math.max(l, math.min(math.max(math.min(o, c), h - 0.5 * a), h - syminfo.mintick))
+    [t, b]
+
+f_del(array<OB> arr, int i) =>
+    OB o = arr.get(i)
+    box.delete(o.bx)
+    line.delete(o.ml)
+    box.delete(o.bb)
+    box.delete(o.sb)
+    label.delete(o.lb)
+    arr.remove(i)
+
+f_overlap(array<OB> arr, float top, float btm) =>
+    bool r = false
+    for o in arr
+        if btm < o.top and top > o.btm
+            r := true
+    r
+
+f_add(array<OB> arr, bool bull, int tl, float top, float btm, float vol, float buyShare) =>
+    bool ok = true
+    if ob_hide_ov
+        if ob_ov_m == "Previous"
+            if f_overlap(arr, top, btm)
+                ok := false
+        else
+            int k = arr.size() - 1
+            while k >= 0
+                OB q = arr.get(k)
+                if btm < q.top and top > q.btm
+                    f_del(arr, k)
+                k -= 1
+    if ok
+        color c = bull ? ob_bull_c : ob_bear_c
+        box bx = box.new(tl, top, time, btm, xloc = xloc.bar_time, extend = extend.right, bgcolor = c, border_color = color.new(c, 40))
+        float mid = (top + btm) / 2
+        line ml = line.new(tl, mid, time, mid, xloc = xloc.bar_time, extend = extend.right, color = ob_mid ? color.new(c, 20) : na, style = line.style_dashed)
+
+        int bms = nz(timeframe.in_seconds() * 1000, time - time[1])
+        box bb = na
+        box sb = na
+        if ob_bars
+            bb := box.new(tl, top, tl + int(bms * 12 * buyShare), mid, xloc = xloc.bar_time, bgcolor = ob_buy_c, border_color = na)
+            sb := box.new(tl, mid, tl + int(bms * 12 * (1 - buyShare)), btm, xloc = xloc.bar_time, bgcolor = ob_sell_c, border_color = na)
+
+        // Zone label: BUY ZONE / SELL ZONE + volume, with buy/sell split below
+        int buyPct  = int(math.round(buyShare * 100))
+        int sellPct = 100 - buyPct
+        string zoneTxt = bull ? "BUY ZONE" : "SELL ZONE"
+        string volTxt  = ob_metric ? " · " + f_fmt(vol) : ""
+        string txt     = zoneTxt + volTxt + "\nBuy " + str.tostring(buyPct) + "% / Sell " + str.tostring(sellPct) + "%"
+        int lx = tl + int(bms * (ob_bars ? 13 : 1))
+        label lb = label.new(lx, mid, txt, xloc = xloc.bar_time, style = label.style_label_left, color = color.new(color.white, 100), textcolor = color.new(bull ? #089981 : #f23645, 0), size = size.normal, textalign = text.align_left)
+
+        arr.push(OB.new(bx, ml, bb, sb, lb, top, btm))
+        while arr.size() > ob_num
+            f_del(arr, 0)
+
+f_mit(array<OB> arr, bool bull) =>
+    int i = arr.size() - 1
+    while i >= 0
+        OB o = arr.get(i)
+        float lvl = ob_mit == "Middle" ? (o.top + o.btm) / 2 : (bull ? o.btm : o.top)
+        bool hit = bull ? close < lvl : close > lvl
+        if hit
+            f_del(arr, i)
+        i -= 1
+
+f_gap_add(array<Gap> arr, bool bull, int tl, float top, float btm) =>
+    color c = bull ? fvg_bull_c : fvg_bear_c
+    box bx = box.new(tl, top, time, btm, xloc = xloc.bar_time, bgcolor = c, border_color = na)
+    arr.push(Gap.new(bx, top, btm))
+    while arr.size() > fvg_num
+        Gap g = arr.shift()
+        box.delete(g.bx)
+
+f_gap_mit(array<Gap> arr, bool bull) =>
+    int i = arr.size() - 1
+    while i >= 0
+        Gap g = arr.get(i)
+        float mid = (g.top + g.btm) / 2
+        bool hit = false
+        if bull
+            hit := switch fvg_mit
+                "Touch"  => low <= g.top
+                "Middle" => low <= mid
+                "Full"   => low <= g.btm
+                => low <= mid
+        else
+            hit := switch fvg_mit
+                "Touch"  => high >= g.btm
+                "Middle" => high >= mid
+                "Full"   => high >= g.top
+                => high >= mid
+        if hit
+            box.delete(g.bx)
+            arr.remove(i)
+        i -= 1
+
+// ============================== STATE ==============================
+var array<OB>  obBull  = array.new<OB>()
+var array<OB>  obBear  = array.new<OB>()
+var array<Gap> gapBull = array.new<Gap>()
+var array<Gap> gapBear = array.new<Gap>()
+
+var float lastPH  = na
+var int   lastPHb = na
+var bool  phLive  = false
+var float lastPL  = na
+var int   lastPLb = na
+var bool  plLive  = false
+
+bool newBullOB  = false
+bool newBearOB  = false
+bool newBullFVG = false
+bool newBearFVG = false
+
+atr14 = ta.atr(14)
+
+// ============================== VOLUMETRIC ORDER BLOCKS ==============================
+ph = ta.pivothigh(high, ob_len, ob_len)
+pl = ta.pivotlow(low, ob_len, ob_len)
+
+if not na(ph)
+    lastPH  := ph
+    lastPHb := bar_index - ob_len
+    phLive  := true
+if not na(pl)
+    lastPL  := pl
+    lastPLb := bar_index - ob_len
+    plLive  := true
+
+if ob_show and barstate.isconfirmed
+    f_mit(obBull, true)
+    f_mit(obBear, false)
+
+    // Bullish breakout
+    if phLive and close > lastPH
+        phLive := false
+        int n = math.min(bar_index - lastPHb, 900)
+        float lo = low
+        int ix = 0
+        for i = 1 to n
+            if low[i] < lo
+                lo := low[i]
+                ix := i
+        float bv = 0.0
+        float tv = 0.0
+        for j = 0 to ix
+            tv += volume[j]
+            if close[j] >= open[j]
+                bv += volume[j]
+        float share = tv > 0 ? bv / tv : 0.5
+        float a = nz(atr14[ix], high[ix] - low[ix])
+        [zt, zb] = f_zone(true, high[ix], low[ix], open[ix], close[ix], a)
+        f_add(obBull, true, time[ix], zt, zb, tv, share)
+        newBullOB := true
+
+    // Bearish breakdown
+    if plLive and close < lastPL
+        plLive := false
+        int n2 = math.min(bar_index - lastPLb, 900)
+        float hi = high
+        int ix2 = 0
+        for i = 1 to n2
+            if high[i] > hi
+                hi := high[i]
+                ix2 := i
+        float bv2 = 0.0
+        float tv2 = 0.0
+        for j = 0 to ix2
+            tv2 += volume[j]
+            if close[j] >= open[j]
+                bv2 += volume[j]
+        float share2 = tv2 > 0 ? bv2 / tv2 : 0.5
+        float a2 = nz(atr14[ix2], high[ix2] - low[ix2])
+        [zt2, zb2] = f_zone(false, high[ix2], low[ix2], open[ix2], close[ix2], a2)
+        f_add(obBear, false, time[ix2], zt2, zb2, tv2, share2)
+        newBearOB := true
+
+// ============================== FAIR VALUE GAPS ==============================
+bool useChart = fvg_tf == ""
+[rOA, rHA, rLA, rCA, rOB, rHB, rLB, rCB, rHC, rLC, rTC, rTB, rTA] = request.security(syminfo.tickerid, useChart ? timeframe.period : fvg_tf, [open[1], high[1], low[1], close[1], open[2], high[2], low[2], close[2], high[3], low[3], time[3], time[2], time[1]], lookahead = barmerge.lookahead_on)
+tAchg = ta.change(rTA)
+
+oA = useChart ? open     : rOA
+hA = useChart ? high     : rHA
+lA = useChart ? low      : rLA
+cA = useChart ? close    : rCA
+oB = useChart ? open[1]  : rOB
+hB = useChart ? high[1]  : rHB
+lB = useChart ? low[1]   : rLB
+cB = useChart ? close[1] : rCB
+hC = useChart ? high[2]  : rHC
+lC = useChart ? low[2]   : rLC
+tB = useChart ? time[1]  : rTB
+tC = useChart ? time[2]  : rTC
+bool fire = useChart ? true : (not na(tAchg) and tAchg != 0)
+
+if fvg_show and barstate.isconfirmed
+    f_gap_mit(gapBull, true)
+    f_gap_mit(gapBear, false)
+
+    if fire
+        bool bullG   = false
+        bool bearG   = false
+        float bTop   = na
+        float bBtm   = na
+        float sTop   = na
+        float sBtm   = na
+        int   lt     = tC
+        float minGap = atr14 * fvg_min_atr
+
+        if fvg_type == "FVG"
+            // Genuine displacement: middle candle must be directional, close beyond bar 1, and meet minimum size
+            bullG := lA > hC and (lA - hC) >= minGap and cB > oB and cB > hC
+            bTop  := lA
+            bBtm  := hC
+            bearG := hA < lC and (lC - hA) >= minGap and cB < oB and cB < lC
+            sTop  := lC
+            sBtm  := hA
+            lt    := tC
+        else if fvg_type == "VI"
+            bullG := math.min(oA, cA) > math.max(oB, cB) and lA <= hB and (math.min(oA, cA) - math.max(oB, cB)) >= minGap
+            bTop  := math.min(oA, cA)
+            bBtm  := math.max(oB, cB)
+            bearG := math.max(oA, cA) < math.min(oB, cB) and hA >= lB and (math.min(oB, cB) - math.max(oA, cA)) >= minGap
+            sTop  := math.min(oB, cB)
+            sBtm  := math.max(oA, cA)
+            lt    := tB
+        else
+            bullG := lA > hB and (lA - hB) >= minGap
+            bTop  := lA
+            bBtm  := hB
+            bearG := hA < lB and (lB - hA) >= minGap
+            sTop  := lB
+            sBtm  := hA
+            lt    := tB
+
+        if bullG
+            f_gap_add(gapBull, true, lt, bTop, bBtm)
+            newBullFVG := true
+        if bearG
+            f_gap_add(gapBear, false, lt, sTop, sBtm)
+            newBearFVG := true
+
+// Extend active gaps N bars to the right of the current bar
+if fvg_show and barstate.islast
+    int barMs = nz(timeframe.in_seconds() * 1000, time - time[1])
+    int rt = time + fvg_ext * barMs
+    for g in gapBull
+        box.set_right(g.bx, rt)
+    for g in gapBear
+        box.set_right(g.bx, rt)
+
+// ============================== PREMIUM / DISCOUNT ZONE ==============================
+float hiWicks  = ta.highest(high, pd_len)
+float loWicks  = ta.lowest(low, pd_len)
+float hiBodies = ta.highest(math.max(open, close), pd_len)
+float loBodies = ta.lowest(math.min(open, close), pd_len)
+float rngHi = pd_src == "Bodies" ? hiBodies : hiWicks
+float rngLo = pd_src == "Bodies" ? loBodies : loWicks
+
+var box   pBox = box.new(na, na, na, na, bgcolor = pd_prem_c, border_color = na)
+var box   eBox = box.new(na, na, na, na, bgcolor = color.new(pd_eq_c, 85), border_color = na)
+var box   dBox = box.new(na, na, na, na, bgcolor = pd_disc_c, border_color = na)
+var line  eqL  = line.new(na, na, na, na, color = pd_eq_c, style = line.style_dashed, width = 1)
+
+var label pLbl = label.new(na, na, "Premium", style = label.style_label_down, color = color.new(color.white, 100), textcolor = color.new(pd_prem_c, 0), size = size.small)
+var label eLbl = label.new(na, na, "Equilibrium", style = label.style_label_left, color = color.new(color.white, 100), textcolor = pd_eq_c, size = size.small)
+var label dLbl = label.new(na, na, "Discount", style = label.style_label_up, color = color.new(color.white, 100), textcolor = color.new(pd_disc_c, 0), size = size.small)
+
+if barstate.islast
+    if pd_show and not na(rngHi) and not na(rngLo)
+        int   l     = bar_index - pd_len + 1
+        int   r     = bar_index + pd_ext
+        int   mid_x = int(math.avg(l, r))
+        float rng   = rngHi - rngLo
+        float eq    = (rngHi + rngLo) / 2
+        float zH    = rng * pd_zone_pct / 100
+        float eH    = rng * pd_eq_pct / 100 / 2
+
+        // Premium band: top of range down by zone thickness
+        box.set_lefttop(pBox, l, rngHi)
+        box.set_rightbottom(pBox, r, rngHi - zH)
+        box.set_bgcolor(pBox, pd_show_prem ? pd_prem_c : na)
+        box.set_border_color(pBox, pd_border and pd_show_prem ? color.new(pd_prem_c, 40) : na)
+
+        // Equilibrium band: centered on 50%
+        box.set_lefttop(eBox, l, eq + eH)
+        box.set_rightbottom(eBox, r, eq - eH)
+        box.set_bgcolor(eBox, pd_show_eq ? color.new(pd_eq_c, 85) : na)
+        box.set_border_color(eBox, pd_border and pd_show_eq ? color.new(pd_eq_c, 40) : na)
+
+        // Discount band: bottom of range up by zone thickness
+        box.set_lefttop(dBox, l, rngLo + zH)
+        box.set_rightbottom(dBox, r, rngLo)
+        box.set_bgcolor(dBox, pd_show_disc ? pd_disc_c : na)
+        box.set_border_color(dBox, pd_border and pd_show_disc ? color.new(pd_disc_c, 40) : na)
+
+        // Equilibrium line
+        line.set_xy1(eqL, l, eq)
+        line.set_xy2(eqL, r, eq)
+        line.set_color(eqL, pd_eq_line ? pd_eq_c : na)
+        line.set_width(eqL, pd_line_w)
+        line.set_style(eqL, pd_line_st == "Solid" ? line.style_solid : pd_line_st == "Dotted" ? line.style_dotted : line.style_dashed)
+
+        // Labels
+        label.set_xy(pLbl, mid_x, rngHi)
+        label.set_xy(dLbl, mid_x, rngLo)
+        label.set_xy(eLbl, r, eq)
+        label.set_size(pLbl, pd_lbl_sz)
+        label.set_size(eLbl, pd_lbl_sz)
+        label.set_size(dLbl, pd_lbl_sz)
+        label.set_text(pLbl, pd_lbl and pd_show_prem ? "Premium" : "")
+        label.set_text(dLbl, pd_lbl and pd_show_disc ? "Discount" : "")
+        float eq_dist = math.abs((eq - close) / close) * 100
+        string eqTxt = pd_dist ? "Equilibrium (" + str.tostring(math.round(eq_dist, 1)) + "%)" : "Equilibrium"
+        label.set_text(eLbl, pd_lbl and pd_show_eq ? eqTxt : "")
+    else
+        box.set_bgcolor(pBox, na)
+        box.set_bgcolor(eBox, na)
+        box.set_bgcolor(dBox, na)
+        box.set_border_color(pBox, na)
+        box.set_border_color(eBox, na)
+        box.set_border_color(dBox, na)
+        line.set_color(eqL, na)
+        label.set_text(pLbl, "")
+        label.set_text(eLbl, "")
+        label.set_text(dLbl, "")
+
+// ============================== ALERTS ==============================
+alertcondition(newBullOB,  "Bullish Order Block", "New Bullish Order Block")
+alertcondition(newBearOB,  "Bearish Order Block", "New Bearish Order Block")
+alertcondition(newBullFVG, "Bullish FVG",         "New Bullish FVG")
+alertcondition(newBearFVG, "Bearish FVG",         "New Bearish FVG")
+
+// ============================== PROTECTED WATERMARK ==============================
+// Obfuscated runtime reconstruction of "AlphaCoreICT"
+f_sig_tag() =>
+    string _c = "zYxWvUtSrQpOnMlKjIhGfEdCbA1234567890 ©-/:.ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+    int[] _idx = array.from(25, 14, 10, 18, 68, 23, 82, 8, 72, 17, 23, 61)
+    string _res = ""
+    for _i = 0 to array.size(_idx) - 1
+        int _pos = array.get(_idx, _i)
+        _res += str.substring(_c, _pos, _pos + 1)
+    _res
+
+var table wm = table.new(position.bottom_right, 1, 1, bgcolor = color.new(#000000, 100))
+var string _sig = na
+
+if barstate.isfirst
+    _sig := f_sig_tag()
+    if str.length(_sig) == 0
+        runtime.error("Core component missing")
+
+if barstate.islast
+    table.cell(wm, 0, 0, _sig, text_color = color.new(color.gray, 40), text_size = size.small, text_halign = text.align_right)
