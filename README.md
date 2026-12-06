@@ -25,5 +25,5 @@ A TradingView overlay indicator built in Pine Script v6 that combines Smart Mone
 ## Installation
 
 1. Open [TradingView](https://www.tradingview.com/) and launch the **Pine Editor**.
-2. Paste the contents of the `.pine` script into the editor.
+2. Paste the contents of the `VOB(Volumetric order block)` script into the editor.
 3. Click **Save** and **Add to chart**.
